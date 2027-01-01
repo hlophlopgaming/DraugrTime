@@ -167,3 +167,38 @@ fn local_date_reports_honor_short_and_long_dst_days() {
 	drop(db);
 	fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn status_uses_only_the_running_trackers_port() {
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path();
+	let reservation = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+	let port = reservation.local_addr().unwrap().port();
+	fs::write(path.join("api-port"), format!("{port}\n")).unwrap();
+	drop(reservation);
+	let (shared, server) = draugr_time_daemon::service::start(path, 300, false).unwrap();
+	assert!(shared.api_error.is_none());
+	let other = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+	fs::write(
+		path.join("api-port"),
+		other.local_addr().unwrap().port().to_string(),
+	)
+	.unwrap();
+	let result = command(path).args(["status", "--json"]).output().unwrap();
+	assert!(result.status.success(), "{result:?}");
+	let status: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+	assert_eq!(status["started_ts"], shared.status().started_ts);
+	shared.shutdown().unwrap();
+	server.join().unwrap().unwrap();
+	assert!(!command(path)
+		.arg("status")
+		.output()
+		.unwrap()
+		.status
+		.success());
+	other.set_nonblocking(true).unwrap();
+	assert_eq!(
+		other.accept().unwrap_err().kind(),
+		std::io::ErrorKind::WouldBlock
+	);
+}

@@ -1,6 +1,8 @@
 use super::model::{self, Range, Track};
 use crate::icons;
-use draugr_time_core::{Storage, Tag, TagRange};
+#[cfg(test)]
+use draugr_time_core::Storage;
+use draugr_time_core::{Tag, TagRange};
 use draugr_time_daemon::{now_ms, paths, Shared, Tracker};
 use draugr_time_watchers::{
 	IdleWatcher, MockWatcher, NativeWatcher, WatcherError, WindowInfo, WindowWatcher,
@@ -104,46 +106,14 @@ impl Runtime {
 
 	pub fn start(fixture: bool) -> Result<Self, String> {
 		let directory = paths::data_dir().map_err(|e| e.to_string())?;
-		let listener = std::net::TcpListener::bind((
-			std::net::Ipv4Addr::LOCALHOST,
-			if fixture { 0 } else { paths::PORT },
-		))
-		.map_err(|_| {
-			"Another tracker is using the local API port. Quit it, then press Start recording."
-				.to_string()
-		})?;
-		listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-		std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-		let token = paths::token(&directory.join("api-token")).map_err(|e| e.to_string())?;
-		// A failed restore leaves history untouched; a postponed one stays staged
-		// and Settings → Data & import keeps showing it as waiting.
-		if let Err(error) = draugr_time_daemon::backup::apply_pending_restore(&directory, now_ms())
-		{
-			eprintln!("{error}");
-		}
-		let shared = Shared::new(
-			Storage::open(directory.join("activity.sqlite")).map_err(|e| e.to_string())?,
-			token,
-			300,
-		);
-		*shared.preferences.lock().unwrap() =
-			draugr_time_daemon::preferences::Preferences::load(&directory.join("settings.json"))
-				.map_err(|e| e.to_string())?;
-		shared.set_pause_file(directory.join("pause.json"));
-		shared
-			.begin_recording(now_ms())
+		let (shared, _) = draugr_time_daemon::service::start(&directory, 300, fixture)
 			.map_err(|e| e.to_string())?;
-		shared.restore_pause(now_ms())?;
-		if !fixture {
-			draugr_time_daemon::backup::spawn_scheduler(shared.clone(), directory.clone());
-		}
 		#[cfg(target_os = "macos")]
 		let computer = if fixture {
 			None
 		} else {
 			draugr_time_daemon::service::start_computer(&shared)
 		};
-		draugr_time_daemon::service::spawn_api(shared.clone(), listener);
 		let (sender, _) = spawn_worker(shared.clone(), fixture);
 		#[cfg(not(target_os = "macos"))]
 		drop(sender);

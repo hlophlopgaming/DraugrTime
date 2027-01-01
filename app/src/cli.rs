@@ -189,6 +189,29 @@ fn bound(value: &str, end: bool) -> Result<i64, String> {
 		.ok_or_else(|| error("local midnight does not exist"))
 }
 fn live_status(directory: &std::path::Path) -> Result<serde_json::Value, String> {
+	// Never send the bearer token to a conflicting listener or a pending config change.
+	let unavailable = "tracker unavailable: local API is stopped or disabled";
+	let endpoint = fs::File::options()
+		.read(true)
+		.write(true)
+		.open(directory.join("api-endpoint"))
+		.map_err(|_| error(unavailable))?;
+	let check_server = || match endpoint.try_lock() {
+		Err(fs::TryLockError::WouldBlock) => Ok(()),
+		Ok(()) => Err(error(unavailable)),
+		Err(fs::TryLockError::Error(e)) => Err(e.to_string()),
+	};
+	check_server()?;
+	let mut value = String::new();
+	(&endpoint)
+		.take(16)
+		.read_to_string(&mut value)
+		.map_err(|e| e.to_string())?;
+	let port = value
+		.trim()
+		.parse::<std::num::NonZeroU16>()
+		.map_err(|_| error(unavailable))?
+		.get();
 	let token = fs::read_to_string(directory.join("api-token")).map_err(|e| e.to_string())?;
 	if token
 		.trim()
@@ -198,10 +221,12 @@ fn live_status(directory: &std::path::Path) -> Result<serde_json::Value, String>
 		return Err(error("invalid API token"));
 	}
 	let mut stream = std::net::TcpStream::connect_timeout(
-		&std::net::SocketAddr::from(([127, 0, 0, 1], draugr_time_daemon::paths::PORT)),
+		&std::net::SocketAddr::from(([127, 0, 0, 1], port)),
 		Duration::from_secs(2),
 	)
 	.map_err(|e| format!("tracker unavailable: {e}"))?;
+	// The recorder may have quit and released the port while we connected.
+	check_server()?;
 	stream
 		.set_read_timeout(Some(Duration::from_secs(2)))
 		.map_err(|e| e.to_string())?;

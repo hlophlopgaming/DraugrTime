@@ -1165,3 +1165,16 @@ Reuse native Iced fields/buttons for date jumps, contextual search, visible help
 and folder actions. Open folders with argument-separated OS commands on a blocking
 worker; do not pass paths through a shell. All new copy has eight translations.
 No dependencies, SQL schema changes, network services or idle timers are added.
+
+## 2027-01-01 — Keep recording when the local API port is unavailable (#17)
+
+The desktop and `tracker serve` share startup. Both lock the data folder before
+restore or recording because a listening socket can no longer prevent duplicate
+recorders. Keep 127.0.0.1:56123 as the default. The optional `api-port` file
+selects a port or disables the listener with `off`. An invalid setting or bind
+failure leaves recording and graceful shutdown available. Never silently choose
+a different port for external clients.
+
+The CLI reads the bound port from the selected folder's `api-endpoint` only
+while the server holds a lock on it. This keeps a pending configuration edit,
+a port conflict or a stale file from directing the token to an unrelated service.

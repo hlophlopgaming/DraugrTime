@@ -587,6 +587,20 @@ impl State {
                     .push(self.backups_view());
 			}
 			"Status & permissions" => {
+				if let Some(error) = self
+					.runtime
+					.as_ref()
+					.and_then(|r| r.shared.api_error.as_ref())
+				{
+					body = body.push(
+						text(localized(
+							"Local API unavailable ({details}). Set api-port in the data folder to 1–65535 or off, then restart.",
+							&[("details", error.clone())],
+						))
+						.size(design::META)
+						.color(p.danger_text),
+					);
+				}
 				if let Some(path) = &self.status.clock_recovery_backup {
 					body = body.push(
                         text(localized(

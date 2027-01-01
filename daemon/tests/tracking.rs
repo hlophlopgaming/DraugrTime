@@ -432,3 +432,34 @@ fn corrected_pause_deadline_survives_another_restart() {
         assert_eq!(next.status().paused_until, Some(6000));
     }
 }
+
+#[test]
+fn unavailable_api_does_not_block_recording_or_allow_another_recorder() {
+    use draugr_time_daemon::{now_ms, service};
+    let busy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = busy.local_addr().unwrap().port().to_string();
+    for setting in [port.as_str(), "off", "0", "65536", "bad"] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("api-port"), setting).unwrap();
+        let (shared, server) = service::start(dir.path(), 300, false).unwrap();
+        assert_eq!(shared.api_error.is_none(), setting == "off");
+        if setting == port {
+            assert!(shared.api_error.as_ref().unwrap().contains(&port));
+        }
+        assert!(!dir.path().join("api-token").exists());
+        assert!(service::start(dir.path(), 300, false).is_err());
+        let watcher = MockWatcher::new(Some(window("editor")), 0);
+        let mut tracker = Tracker::new(shared.clone());
+        let now = now_ms();
+        tracker.poll_once(now, &watcher, &watcher).unwrap();
+        assert!(shared
+            .storage
+            .lock()
+            .unwrap()
+            .last_event("window")
+            .unwrap()
+            .is_some());
+        shared.shutdown().unwrap();
+        server.join().unwrap().unwrap();
+    }
+}

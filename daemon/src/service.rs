@@ -3,6 +3,11 @@ use draugr_time_core::Storage;
 use draugr_time_watchers::{IdleWatcher, NativeWatcher, WatcherError, WindowInfo, WindowWatcher};
 use std::{
     error::Error,
+    fs::{self, File},
+    io::{self, Write},
+    net::{Ipv4Addr, TcpListener},
+    path::Path,
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -18,29 +23,100 @@ impl IdleWatcher for Unavailable {
     }
 }
 
-pub fn serve(idle_threshold: u64) -> Result<(), Box<dyn Error>> {
-    let directory = paths::data_dir()?;
-    std::fs::create_dir_all(&directory)?;
+struct Api {
+    listener: TcpListener,
+    _endpoint: File,
+}
+
+fn bind_api(directory: &Path, fixture: bool) -> io::Result<Option<(Api, String)>> {
+    let port = if fixture {
+        0
+    } else {
+        match fs::read_to_string(directory.join("api-port")) {
+            Ok(value) if value.trim().eq_ignore_ascii_case("off") => return Ok(None),
+            Ok(value) => value
+                .trim()
+                .parse::<std::num::NonZeroU16>()
+                .map_err(|_| io::Error::other("api-port: 1–65535 / off"))?
+                .get(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => paths::PORT,
+            Err(error) => return Err(error),
+        }
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .map_err(|error| io::Error::new(error.kind(), format!("127.0.0.1:{port}: {error}")))?;
+    listener.set_nonblocking(true)?;
     let token = paths::token(&directory.join("api-token"))?;
-    if let Err(error) = crate::backup::apply_pending_restore(&directory, now_ms()) {
+    // Publish only a bound port. A crash releases the lock even if the file survives.
+    let mut endpoint = tempfile::NamedTempFile::new_in(directory)?;
+    writeln!(endpoint, "{}", listener.local_addr()?.port())?;
+    endpoint.as_file().try_lock_shared()?;
+    let endpoint = endpoint.persist(directory.join("api-endpoint"))?;
+    Ok(Some((
+        Api {
+            listener,
+            _endpoint: endpoint,
+        },
+        token,
+    )))
+}
+
+type Server = JoinHandle<io::Result<()>>;
+
+pub fn start(
+    directory: &Path,
+    idle_threshold: u64,
+    fixture: bool,
+) -> Result<(Shared, Server), Box<dyn Error>> {
+    fs::create_dir_all(directory)?;
+    // The optional TCP listener cannot enforce one recorder per history.
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join(".tracker.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            return Err("Another tracker is recording in this data folder.".into())
+        }
+        Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+    if let Err(error) = crate::backup::apply_pending_restore(directory, now_ms()) {
         eprintln!("{error}");
     }
     let storage = Storage::open(directory.join("activity.sqlite"))?;
-    let shared = Shared::new(storage, token, idle_threshold);
-    *shared.preferences.lock().unwrap() =
-        crate::preferences::Preferences::load(&directory.join("settings.json"))?;
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, paths::PORT))?;
-    listener.set_nonblocking(true)?;
+    let preferences = crate::preferences::Preferences::load(&directory.join("settings.json"))?;
+    let (api, token, warning) = match bind_api(directory, fixture) {
+        Ok(Some((api, token))) => (Some(api), token, None),
+        Ok(None) => (None, String::new(), None),
+        Err(error) => {
+            eprintln!(
+                "Local API unavailable ({error}). Set api-port to 1–65535 or off and restart."
+            );
+            (None, String::new(), Some(error.to_string()))
+        }
+    };
+    let mut shared = Shared::new(storage, token, idle_threshold);
+    shared.recording_lock = Some(std::sync::Arc::new(lock));
+    shared.api_error = warning;
+    *shared.preferences.lock().unwrap() = preferences;
     shared.set_pause_file(directory.join("pause.json"));
     shared.begin_recording(now_ms())?;
     shared.restore_pause(now_ms())?;
-    crate::backup::spawn_scheduler(shared.clone(), directory.clone());
+    if !fixture {
+        crate::backup::spawn_scheduler(shared.clone(), directory.to_owned());
+    }
+    let server = spawn_api(shared.clone(), api);
+    Ok((shared, server))
+}
+
+pub fn serve(idle_threshold: u64) -> Result<(), Box<dyn Error>> {
+    let (shared, server) = start(&paths::data_dir()?, idle_threshold, false)?;
     let computer = start_computer(&shared);
-    let server = spawn_api(shared.clone(), listener);
     let mut tracker = Tracker::new(shared.clone());
     let mut watcher = NativeWatcher::new();
     let mut last_retry = Instant::now();
-    eprintln!("Draugr Time daemon listening on localhost:{}", paths::PORT);
     loop {
         if shared.control.lock().unwrap().shutdown {
             break;
@@ -72,25 +148,35 @@ pub fn serve(idle_threshold: u64) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-pub fn spawn_api(
-    shared: Shared,
-    listener: std::net::TcpListener,
-) -> std::thread::JoinHandle<std::io::Result<()>> {
-    let server_shared = shared.clone();
+fn spawn_api(shared: Shared, api: Option<Api>) -> Server {
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         runtime.block_on(async move {
-            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-            let shutdown = server_shared.clone();
-            let result = axum::serve(listener,crate::api::router(server_shared.clone())).with_graceful_shutdown(async move {
+            let shutdown = shared.clone();
+            let stop = async move {
                 tokio::select! {
-                    _ = tokio::signal::ctrl_c() => { if let Err(error) = shutdown.shutdown() { eprintln!("Shutdown flush failed: {error}"); } }
+                    _ = tokio::signal::ctrl_c() => {
+                        if let Err(error) = shutdown.shutdown() {
+                            eprintln!("Shutdown flush failed: {error}");
+                        }
+                    }
                     _ = shutdown.wait_for_shutdown() => {}
                 }
-            }).await;
-            if let Err(error) = server_shared.shutdown() { eprintln!("Shutdown flush failed: {error}"); }
+            };
+            let Some(api) = api else {
+                stop.await;
+                return Ok(());
+            };
+            let listener = tokio::net::TcpListener::from_std(api.listener)?;
+            eprintln!("Draugr Time daemon listening on {}", listener.local_addr()?);
+            let result = axum::serve(listener, crate::api::router(shared.clone()))
+                .with_graceful_shutdown(stop)
+                .await;
+            if let Err(error) = shared.shutdown() {
+                eprintln!("Shutdown flush failed: {error}");
+            }
             result
         })
     })
