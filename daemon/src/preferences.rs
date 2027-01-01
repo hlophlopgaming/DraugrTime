@@ -70,6 +70,26 @@ impl Preferences {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordingSchedule {
+    /// ISO weekdays: Monday=1 through Sunday=7; local wall-clock minutes.
+    pub weekdays: Vec<u32>,
+    pub start_minute: u32,
+    pub end_minute: u32,
+}
+impl RecordingSchedule {
+    pub fn allows(&self, weekday: u32, minute: u32) -> bool {
+        self.weekdays.contains(&weekday) && minute >= self.start_minute && minute < self.end_minute
+    }
+    fn valid(&self) -> bool {
+        !self.weekdays.is_empty()
+            && self.weekdays.iter().all(|day| (1..=7).contains(day))
+            && self.start_minute < self.end_minute
+            && self.end_minute <= 1440
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,25 +125,5 @@ mod tests {
         );
         std::fs::write(&path, "broken").unwrap();
         assert!(Preferences::load(&path).is_err());
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RecordingSchedule {
-    /// ISO weekdays: Monday=1 through Sunday=7; local wall-clock minutes.
-    pub weekdays: Vec<u32>,
-    pub start_minute: u32,
-    pub end_minute: u32,
-}
-impl RecordingSchedule {
-    pub fn allows(&self, weekday: u32, minute: u32) -> bool {
-        self.weekdays.contains(&weekday) && minute >= self.start_minute && minute < self.end_minute
-    }
-    fn valid(&self) -> bool {
-        !self.weekdays.is_empty()
-            && self.weekdays.iter().all(|day| (1..=7).contains(day))
-            && self.start_minute < self.end_minute
-            && self.end_minute <= 1440
     }
 }

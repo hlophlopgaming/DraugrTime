@@ -88,6 +88,18 @@ and [desktop usage](docs/desktop.md) for settings and platform notes.
 - Settings → Data folder selects another folder for the next launch; existing
   history remains in its current location.
 
+### Local API
+
+The API listens on `127.0.0.1:56123` by default. If Windows reserves the port
+or another process uses it, recording continues. Check **Settings → Status &
+permissions** for the address and system error.
+
+To change the port, open the active data folder in **Settings → Data & import**.
+Create a plain text file named `api-port` (no extension) containing a free port
+from 1 to 65535, for example `43123`, or `off` to disable the API. Quit from
+the tray and restart. Delete the file to restore the default. Live CLI `status`
+requires the API. Reports, export and import work without it.
+
 ## Roadmap
 
 - [x] **M0–M3.5:** workspace, storage, native watchers, local API and desktop shell.

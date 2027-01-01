@@ -64,23 +64,6 @@ fn pause_label(minutes: i64) -> String {
 	super::localized("{count} min", &[("count", minutes.to_string())])
 }
 
-#[cfg(test)]
-mod pause_tests {
-	use super::*;
-	#[test]
-	fn tray_has_only_the_five_timed_pause_presets() {
-		for minutes in [5, 10, 15, 30, 60] {
-			assert_eq!(
-				pause_duration(&format!("pause{minutes}")),
-				Some(minutes * 60_000)
-			);
-		}
-		for id in ["pause", "pause0", "pause999", "resume"] {
-			assert_eq!(pause_duration(id), None);
-		}
-	}
-}
-
 impl NativeTray {
 	pub fn new() -> Result<Self, String> {
 		channel();
@@ -491,4 +474,21 @@ pub fn lifecycle_host() -> Result<Option<zbus::blocking::Connection>, String> {
 		.map_err(|error| error.to_string())?;
 	eprintln!("Lifecycle diagnostic: using fixture StatusNotifierWatcher (no real panel)");
 	Ok(Some(connection))
+}
+
+#[cfg(test)]
+mod pause_tests {
+	use super::*;
+	#[test]
+	fn tray_has_only_the_five_timed_pause_presets() {
+		for minutes in [5, 10, 15, 30, 60] {
+			assert_eq!(
+				pause_duration(&format!("pause{minutes}")),
+				Some(minutes * 60_000)
+			);
+		}
+		for id in ["pause", "pause0", "pause999", "resume"] {
+			assert_eq!(pause_duration(id), None);
+		}
+	}
 }

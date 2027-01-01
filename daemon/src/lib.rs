@@ -57,6 +57,8 @@ pub struct Shared {
     pub storage: Arc<Mutex<Storage>>,
     pub control: Arc<Mutex<Control>>,
     pub token: Arc<String>,
+    recording_lock: Option<Arc<std::fs::File>>,
+    pub api_error: Option<String>,
     pub idle_threshold: u64,
     pub preferences: Arc<Mutex<preferences::Preferences>>,
     /// Where the end of a timed pause is kept so it survives a restart.
@@ -93,6 +95,8 @@ impl Shared {
                 pause_generation: 0,
             })),
             token: Arc::new(token),
+            recording_lock: None,
+            api_error: None,
             idle_threshold,
             preferences: Arc::new(Mutex::new(preferences::Preferences::default())),
             pause_file: Arc::new(Mutex::new(None)),
